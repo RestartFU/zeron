@@ -20,6 +20,7 @@ tracing.workspace = true
 uuid.workspace = true
 # OS CSPRNG for the localhost IPC bearer (already in the tree via uuid).
 getrandom = "0.4"
+sha2.workspace = true
 
 [dev-dependencies]
 zeron-doc.workspace = true

@@ -628,7 +628,7 @@ async fn headless_stop_rpc_drains_the_daemon_and_releases_ipc() {
         None,
     );
     engine_config.ipc_port = port;
-    let daemon = tokio::spawn(Engine::new(engine_config).run());
+    let daemon = tokio::spawn(Engine::new(engine_config).run(None));
 
     let client = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
@@ -696,7 +696,7 @@ async fn headless_sign_out_closes_joined_edge_rooms_and_stops_daemon() {
     };
     let mut engine_config = config(dir.path(), edge.url.clone(), Some("client_test"), None);
     engine_config.ipc_port = port;
-    let daemon = tokio::spawn(Engine::new(engine_config).run());
+    let daemon = tokio::spawn(Engine::new(engine_config).run(None));
 
     let client = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {

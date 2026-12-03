@@ -84,6 +84,16 @@ pub fn install(host: &ScriptHost) {
 
 impl Previews {
     fn start(&self, rpc: &Rpc, chat: String) {
+        if engine::get().is_remote() {
+            self.publish(Value::record([
+                ("chat", Value::from(chat.as_str())),
+                ("ready", Value::Bool(true)),
+                ("remote", Value::Bool(true)),
+                ("error", Value::from("Dev server previews run on the paired server and can't be opened from this computer.")),
+                ("services", Value::List(Vec::<Value>::new().into())),
+            ]));
+            return;
+        }
         self.publish(waiting(&chat));
         let weak = PREVIEWS.with(Rc::downgrade);
         let watched = chat.clone();

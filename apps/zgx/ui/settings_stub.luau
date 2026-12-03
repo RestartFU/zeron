@@ -346,6 +346,20 @@ local answers: { [string]: (arg: any) -> any } = {
 		end
 		return settled(engine[m])
 	end,
+	["servers.add"] = function(arg: any)
+		if arg.code ~= "GOODCODE" then
+			return settled(nil, "The server refused that code: it may be wrong, expired or already used.")
+		end
+		ui.shared("servers", nil :: any):set({ servers = { { id = "dev1", url = `ws://{arg.address}` } } })
+		return settled(nil)
+	end,
+	["servers.remove"] = function()
+		ui.shared("servers", nil :: any):set({ servers = {} })
+		return settled(true)
+	end,
+	["servers.select"] = function()
+		return settled(nil)
+	end,
 	["notifications.get"] = function()
 		if refuse:peek() then
 			refuse:set(false)

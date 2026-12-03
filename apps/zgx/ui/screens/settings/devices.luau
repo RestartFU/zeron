@@ -23,6 +23,7 @@ local status = require("@ds/status")
 local sessions = require("@account/sessions")
 local search = require("@app/screens/settings/search")
 local rename = require("@app/screens/settings/rename_row")
+local servers = require("@app/screens/settings/servers")
 
 local M = {}
 
@@ -33,6 +34,7 @@ search.index(M.ID, ui.t("settings.devices.title"), ui.t("settings.devices.terms"
 	{ key = "devices", title = ui.t("settings.devices.yours.label"), terms = ui.t("settings.devices.yours.terms") },
 	{ key = "devices", title = ui.t("settings.devices.rename_one.label"), terms = ui.t("settings.devices.rename_one.terms") },
 	{ key = "devices", title = ui.t("settings.devices.remove_one.label"), terms = ui.t("settings.devices.remove_one.terms") },
+	{ key = "servers", title = ui.t("settings.servers.title"), terms = ui.t("settings.servers.terms") },
 })
 
 local PLATFORMS: { [string]: string } = {
@@ -405,6 +407,7 @@ function M.view(): Node
 					end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 				}
 			),
+			servers.section(),
 		},
 		ds.Dialog {
 			open = removing_open,

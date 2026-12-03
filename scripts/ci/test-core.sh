@@ -13,6 +13,7 @@
 #   zeron-sync, zeron-update   lib only (session-sync-regressions)
 #   zeron-cli, zeron-launch, zeron-notify   `zeron`'s command line, the engine
 #                  helper's start-up and the zeron:// links, shared by the apps
+#   zeron-rpc      the `pairing` integration test (remote pairing, device tokens)
 #   zeron-engine   lib + the integration tests named below (plugin_services: the
 #                  plugin host's services, end to end; also on macOS in zgx-tests.yml). Engine has many other
 #                  integration binaries (live agents etc.) that no workflow ran, so
@@ -45,7 +46,7 @@ done
 # `misc` (harness, engine and preview): the small suites, one binary each.
 # The orb geometry tests live in zeron-orb's `geometry`. `restart_hook`
 # stays a binary of its own: the hook it checks is process-wide.
-for t in misc geometry session_publication restart_resume side_chats message_queue voice_runtime device_routing device_room plugin_services restart_hook; do
+for t in misc geometry session_publication restart_resume side_chats message_queue voice_runtime device_routing device_room plugin_services restart_hook pairing; do
   tests+=(--test "$t")
 done
 

@@ -1,5 +1,6 @@
-//! A client for a Zeron engine's local IPC: one WebSocket at
-//! `ws://127.0.0.1:{port}`, one JSON object per message. Requests are
+//! A client for a Zeron engine's IPC: one WebSocket at
+//! `ws://127.0.0.1:{port}` (or a paired remote server's address, a
+//! [`Target`]), one JSON object per message. Requests are
 //! `{id, method, params}`; replies `{id, ok}` or `{id, err}`; watches stream
 //! `{id, item}` until `{id, done}` and stop with `{id, cancel: true}`
 //! (crates/rpc/src/lib.rs in zeronsh/zeron).
@@ -16,11 +17,12 @@
 //! requests, and woke some 70 times a second for nothing.
 
 use serde_json::{Value, json};
+use super::servers::Target;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     future::Future,
-    net::{SocketAddr, TcpStream},
+    net::{TcpStream, ToSocketAddrs},
     path::Path,
     pin::Pin,
     rc::Rc,
@@ -59,10 +61,9 @@ pub fn read_token(data_dir: &Path) -> Option<String> {
 /// `within` all told. For a launch reading what an engine that's already
 /// running has (`plugins::preload`) before its window is built; everything
 /// else goes through the connection ([`connect`]).
-pub fn ask_now(port: u16, data_dir: &Path, method: &str, params: Value, within: Duration) -> Option<Value> {
+pub fn ask_now(target: &Target, method: &str, params: Value, within: Duration) -> Option<Value> {
     let until = std::time::Instant::now() + within;
-    let token = read_token(data_dir);
-    let mut socket = dial_within(port, token.as_deref(), within).ok()?;
+    let mut socket = dial_within(target, within).ok()?;
     let request = json!({ "id": 1, "method": method, "params": params }).to_string();
     socket.send(tungstenite::Message::text(request)).ok()?;
     let answer = loop {
@@ -131,8 +132,8 @@ impl Frames {
 type Socket = tungstenite::WebSocket<TcpStream>;
 
 /// The handshake, blocking (on the network thread).
-fn dial(port: u16, token: Option<&str>) -> Result<Socket, DialError> {
-    dial_within(port, token, DIAL_TIMEOUT)
+pub(crate) fn dial(target: &Target) -> Result<Socket, DialError> {
+    dial_within(target, DIAL_TIMEOUT)
 }
 
 /// How long connecting to a port on this machine may take before nothing is
@@ -144,24 +145,54 @@ fn dial(port: u16, token: Option<&str>) -> Result<Socket, DialError> {
 /// the engine was even started.
 const LOOPBACK_CONNECT: Duration = Duration::from_millis(250);
 
-fn dial_within(port: u16, token: Option<&str>, within: Duration) -> Result<Socket, DialError> {
+fn dial_within(target: &Target, within: Duration) -> Result<Socket, DialError> {
+    let connect = if target.is_remote() { within } else { within.min(LOOPBACK_CONNECT) };
+    let bearer = target.token().map(|token| ("authorization", format!("Bearer {token}")));
+    open(&target.url(), bearer.as_slice(), within, connect).map(|(socket, _)| socket)
+}
+
+/// Pairs with the server at `url` using its one-time `code`: the device id
+/// and token it issues, to keep and present from now on.
+pub fn pair(url: &str, code: &str, label: &str) -> Result<(String, String), String> {
+    let headers = [("x-zeron-pair", code.to_owned()), ("x-zeron-device-label", label.to_owned())];
+    match open(url, &headers, DIAL_TIMEOUT, DIAL_TIMEOUT) {
+        Ok((mut socket, response)) => {
+            let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+            let issued = header("x-zeron-device-id").zip(header("x-zeron-device-token"));
+            let _ = socket.close(None);
+            let _ = socket.flush();
+            issued.ok_or_else(|| "That server didn't issue a device token.".to_owned())
+        }
+        Err(DialError::Unauthorized) => Err("The server refused that code: it may be wrong, expired or already used.".into()),
+        Err(DialError::Refused) => Err("Nothing answers at that address. Check it, and that the server was started with --listen.".into()),
+        Err(DialError::Other(error)) => Err(error),
+    }
+}
+
+fn open(
+    url: &str,
+    headers: &[(&'static str, String)],
+    within: Duration,
+    connect: Duration,
+) -> Result<(Socket, tungstenite::handshake::client::Response), DialError> {
     use tungstenite::client::IntoClientRequest;
-    let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let stream = TcpStream::connect_timeout(&address, within.min(LOOPBACK_CONNECT)).map_err(|error| match error.kind() {
+    let mut request = url.into_client_request().map_err(|error| DialError::Other(error.to_string()))?;
+    let host = request.uri().host().unwrap_or_default().trim_matches(['[', ']']).to_owned();
+    let port = request.uri().port_u16().unwrap_or(80);
+    let address = (host.as_str(), port)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut found| found.next())
+        .ok_or_else(|| DialError::Other(format!("Can't find {host}.")))?;
+    let stream = TcpStream::connect_timeout(&address, connect).map_err(|error| match error.kind() {
         std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::TimedOut => DialError::Refused,
         _ => DialError::Other(error.to_string()),
     })?;
     let _ = stream.set_read_timeout(Some(within));
     let _ = stream.set_nodelay(true);
-    let mut request = format!("ws://127.0.0.1:{port}")
-        .into_client_request()
-        .map_err(|error| DialError::Other(error.to_string()))?;
-    if let Some(token) = token {
-        let value = tungstenite::http::HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|_| DialError::Unauthorized)?;
-        request
-            .headers_mut()
-            .insert(tungstenite::http::header::AUTHORIZATION, value);
+    for (name, value) in headers {
+        let value = tungstenite::http::HeaderValue::from_str(value).map_err(|_| DialError::Unauthorized)?;
+        request.headers_mut().insert(*name, value);
     }
     // A long reply can be large; local IPC allows up to 256 MiB.
     const LIMIT: usize = 256 << 20;
@@ -169,7 +200,7 @@ fn dial_within(port: u16, token: Option<&str>, within: Duration) -> Result<Socke
         .max_message_size(Some(LIMIT))
         .max_frame_size(Some(LIMIT));
     match tungstenite::client::client_with_config(request, stream, Some(config)) {
-        Ok((socket, _)) => Ok(socket),
+        Ok(opened) => Ok(opened),
         Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response)))
             if response.status().as_u16() == 401 =>
         {
@@ -183,14 +214,12 @@ fn dial_within(port: u16, token: Option<&str>, within: Duration) -> Result<Socke
 /// `timeout` waiting for the answer): for the app's last words to its
 /// engine as it quits, once its own connection and tasks are gone.
 pub fn call_blocking(
-    port: u16,
-    data_dir: &Path,
+    target: &Target,
     method: &str,
     params: Value,
     timeout: std::time::Duration,
 ) -> Result<Value, String> {
-    let token = read_token(data_dir);
-    let mut socket = dial(port, token.as_deref()).map_err(|error| match error {
+    let mut socket = dial(target).map_err(|error| match error {
         DialError::Refused => "offline".to_string(),
         DialError::Unauthorized => "unauthorized".to_string(),
         DialError::Other(error) => error,
@@ -380,7 +409,7 @@ fn serve(mut socket: Socket, rx: mpsc::Receiver<String>, frames: Frames, #[cfg(u
 }
 
 /// Connects on a background thread, resolving once the socket is open.
-pub fn connect(port: u16, token: Option<String>) -> impl Future<Output = Result<Rpc, DialError>> {
+pub fn connect(target: Target) -> impl Future<Output = Result<Rpc, DialError>> {
     let frames = Frames(Arc::default());
     let (tx, rx) = mpsc::channel::<String>();
     let opened = Arc::new(Mutex::new((None::<Result<(), DialError>>, None::<Waker>)));
@@ -409,7 +438,7 @@ pub fn connect(port: u16, token: Option<String>) -> impl Future<Output = Result<
     let ready = true;
     let spawned = ready.then(|| {
         std::thread::Builder::new().name("zeron-ipc".into()).spawn(move || {
-            let socket = match dial(port, token.as_deref()) {
+            let socket = match dial(&target) {
                 Ok(socket) => socket,
                 Err(error) => {
                     open(Err(error));
@@ -764,18 +793,64 @@ mod tests {
     #[test]
     fn asking_now_takes_the_first_answer_or_none_in_time() {
         let (port, dir) = engine_answering(Some(json!({ "plugins": [{ "id": "git" }] })));
-        let list = ask_now(port, &dir, "WatchPlugins", json!({}), Duration::from_secs(2)).unwrap();
+        let local = |port, dir: &std::path::Path| Target::Local { port, data_dir: dir.to_path_buf() };
+        let list = ask_now(&local(port, &dir), "WatchPlugins", json!({}), Duration::from_secs(2)).unwrap();
         assert_eq!(list["plugins"][0]["id"], "git");
 
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let started = std::time::Instant::now();
-        assert!(ask_now(free, &dir, "WatchPlugins", json!({}), Duration::from_secs(2)).is_none());
+        assert!(ask_now(&local(free, &dir), "WatchPlugins", json!({}), Duration::from_secs(2)).is_none());
         assert!(started.elapsed() < Duration::from_secs(1), "refused at once");
 
         let (port, dir) = engine_answering(None);
         let started = std::time::Instant::now();
-        assert!(ask_now(port, &dir, "WatchPlugins", json!({}), Duration::from_millis(150)).is_none());
+        assert!(ask_now(&local(port, &dir), "WatchPlugins", json!({}), Duration::from_millis(150)).is_none());
         assert!(started.elapsed() < Duration::from_millis(600), "waited {:?}", started.elapsed());
+    }
+
+    /// A server that checks each handshake as the engine's remote listener
+    /// does: a device token, or a pairing code it trades for one.
+    fn remote_server() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                #[allow(clippy::result_large_err)]
+                let check = |request: &tungstenite::handshake::server::Request,
+                             mut response: tungstenite::handshake::server::Response| {
+                    let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok());
+                    if header("authorization") == Some("Bearer device-token") {
+                        return Ok(response);
+                    }
+                    if header("x-zeron-pair") == Some("GOODCODE") && header("x-zeron-device-label").is_some() {
+                        response.headers_mut().insert("x-zeron-device-id", "dev1".parse().unwrap());
+                        response.headers_mut().insert("x-zeron-device-token", "device-token".parse().unwrap());
+                        return Ok(response);
+                    }
+                    let mut refused = tungstenite::http::Response::new(None);
+                    *refused.status_mut() = tungstenite::http::StatusCode::UNAUTHORIZED;
+                    Err(refused)
+                };
+                let _ = tungstenite::accept_hdr(stream, check);
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn a_remote_server_is_dialled_with_its_device_token_and_a_wrong_one_is_unauthorized() {
+        let url = remote_server();
+        let target = |token: &str| Target::Remote { url: url.clone(), token: token.into() };
+        assert!(dial(&target("device-token")).is_ok());
+        assert!(matches!(dial(&target("revoked")), Err(DialError::Unauthorized)));
+    }
+
+    #[test]
+    fn pairing_trades_a_good_code_for_the_device_token_and_refuses_the_rest() {
+        let url = remote_server();
+        assert_eq!(pair(&url, "GOODCODE", "laptop").unwrap(), ("dev1".to_owned(), "device-token".to_owned()));
+        assert!(pair(&url, "WRONGCODE", "laptop").unwrap_err().contains("refused"));
+        assert!(pair("ws://127.0.0.1:1", "GOODCODE", "laptop").unwrap_err().contains("Nothing answers"));
     }
 
     /// A connection with no socket: frames handed to it as the network

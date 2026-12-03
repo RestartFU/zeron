@@ -1441,7 +1441,7 @@ impl Engine {
     /// Run until ctrl-c: auth (dev or WorkOS), sessions engine + doc host + command
     /// executor, IPC server, and — when edge+auth are ready — the device-room host
     /// relay + peer link cache (targetDeviceId routing).
-    pub async fn run(self) -> anyhow::Result<()> {
+    pub async fn run(self, listen: Option<std::net::SocketAddr>) -> anyhow::Result<()> {
         let mut config = self.config;
         tracing::info!(data_dir = %config.data_dir.display(), "engine starting");
         sessions::expect_ipc_port(true);
@@ -1495,13 +1495,28 @@ impl Engine {
         // unlike the headed app, which can still work over its in-process
         // transport (see `serve_ipc`).
         let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel();
+        let pairing = Arc::new(zeron_rpc::pairing::Pairing::open(&config.data_dir)?);
+        let core_service = runtime.core().rpc_service();
         let service: Arc<dyn RpcService> = Arc::new(HeadlessRpc {
-            inner: runtime.core().rpc_service(),
+            inner: Arc::new(zeron_rpc::pairing::PairingService {
+                inner: core_service.clone(),
+                pairing: pairing.clone(),
+                listening: listen.is_some(),
+                device: None,
+            }),
             doc_host: runtime.core().doc_host.clone(),
             stop_tx,
             data_dir: config.data_dir.clone(),
         });
         let server = serve_ipc(config.ipc_port, &config.data_dir, service).await?;
+        let remote = match listen {
+            Some(addr) => {
+                let listener = tokio::net::TcpListener::bind(addr).await?;
+                tracing::warn!(addr = %listener.local_addr()?, "remote server listening: unencrypted, pair only over a trusted network");
+                Some(tokio::spawn(zeron_rpc::serve_remote_listener(listener, core_service, pairing)))
+            }
+            None => None,
+        };
         // Only a port this process actually serves goes to agents: the
         // injected MCP server must dial back into THIS engine. (Its bearer
         // first: a run revived on boot waits on the port, then reads both.)
@@ -1551,6 +1566,9 @@ impl Engine {
         tracing::info!("shutting down");
         corruption_watch.abort();
         server.abort();
+        if let Some(remote) = &remote {
+            remote.abort();
+        }
         // No token refresh mid-exchange when the next engine takes over the
         // session file (a refresh token is single-use).
         runtime

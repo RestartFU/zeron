@@ -2600,6 +2600,20 @@
         "notice_enable": "An agent asks to turn on {name}",
         "notice_disable": "An agent asks to turn off {name}"
       }
+    },
+    "servers": {
+      "title": "Servers",
+      "terms": "remote server pair pairing code headless address",
+      "description": "Drive a Zeron server instead of this computer's engine. Start it with zeron headless --listen, then enter the code zeron pair prints there.",
+      "local": "This computer",
+      "use": "Use",
+      "in_use": "In use",
+      "remove": "Remove",
+      "address": "Address",
+      "code": "Pairing code",
+      "add": "Add server",
+      "unrevoked": "Removed here, but the server couldn't be reached to end this device's access.",
+      "failed": "That didn't work."
     }
   },
   "common": {

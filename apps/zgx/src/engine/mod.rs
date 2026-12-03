@@ -17,6 +17,7 @@
 pub mod lists;
 pub mod manager;
 pub mod rpc;
+pub mod servers;
 
 use std::{
     cell::{Cell, RefCell},
@@ -29,6 +30,7 @@ use zgx_desktop::{TaskSpawner, WindowContext};
 
 use manager::{Config, Spawner};
 use rpc::{DialError, Rpc};
+use servers::Target;
 
 /// How long a connection lost, or an engine this app can't start, takes to
 /// be said as `offline`.
@@ -77,6 +79,7 @@ where
 
 pub struct Engine {
     config: Result<Config, manager::Refusal>,
+    target: Option<Target>,
     /// The connection, while there is one.
     rpc: RefCell<Option<Rpc>>,
     /// Its engine's workspace (`local`, `synced`, `development`), once asked.
@@ -158,8 +161,10 @@ impl Engine {
             Ok(config) => eprintln!("zeron-zgx: engine: {}", config.describe()),
             Err(why) => eprintln!("zeron-zgx: engine: refused ({why}); nothing that needs it works"),
         }
+        let target = config.as_ref().ok().map(|c| Target::resolve(c.port, &c.data_dir));
         Self {
             config,
+            target,
             rpc: RefCell::default(),
             scope: RefCell::default(),
             signed_in: Cell::new(false),
@@ -186,14 +191,26 @@ impl Engine {
         self.config.as_ref().ok().map(|c| (c.port, c.data_dir.clone()))
     }
 
-    /// How this app reaches and starts its engine (none: refused).
+    /// How this app reaches and starts its engine (none: refused, or a
+    /// paired server is in use).
     pub fn config(&self) -> Option<&Config> {
-        self.config.as_ref().ok()
+        self.config.as_ref().ok().filter(|_| !self.is_remote())
+    }
+
+    pub fn target(&self) -> Option<&Target> {
+        self.target.as_ref()
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.target.as_ref().is_some_and(Target::is_remote)
     }
 
     /// Asks the engine to stop: the connection ends and the supervisor
     /// starts the engine on disk in its place (if this app may start one).
     pub async fn stop(&self) -> Result<(), String> {
+        if self.is_remote() {
+            return Err("A paired server's engine isn't stopped from here".into());
+        }
         let Some(rpc) = self.rpc.borrow().clone() else {
             return Err("offline".into());
         };
@@ -247,7 +264,7 @@ impl Engine {
 
     /// Whether this app can start an engine, should none answer.
     pub fn can_start(&self) -> bool {
-        self.config.as_ref().is_ok_and(|config| config.startable().is_some())
+        self.config().is_some_and(|config| config.startable().is_some())
     }
 
     /// The connection, waiting up to `wait` for one.
@@ -323,7 +340,7 @@ impl Engine {
     fn follow_session(&self) {
         let scope = self.scope.borrow().clone();
         let keep_local = self.keeps_chats_local();
-        if self.restarting.get() || !manager::needs_restart(scope.as_deref(), self.signed_in.get(), keep_local) {
+        if self.is_remote() || self.restarting.get() || !manager::needs_restart(scope.as_deref(), self.signed_in.get(), keep_local) {
             return;
         }
         let Some(rpc) = self.rpc.borrow().clone() else {
@@ -348,16 +365,17 @@ impl Engine {
 
     async fn supervise(self: Rc<Self>) {
         let _supervising = Supervising(self.clone());
-        let Ok(config) = &self.config else {
+        let (Ok(config), Some(target)) = (&self.config, self.target.clone()) else {
             return;
         };
+        let remote = target.is_remote();
         let mut delay = Duration::from_millis(250);
         let mut said = None::<String>;
         let mut said_unreachable = false;
         // The token the engine last refused, if it refused the last dial.
         let mut refused = None::<Option<String>>;
         loop {
-            let token = rpc::read_token(&config.data_dir);
+            let token = target.token();
             // Refused again with the same token: nothing will change by
             // dialling as often (a data dir with a copy of an engine's token,
             // which that engine replaced as it started again).
@@ -366,10 +384,10 @@ impl Engine {
             // No engine holds the data dir (a launch after a restart of the
             // computer, or after the engine stopped): none is running, so
             // one is started before dialling, not once a dial is refused.
-            if !zeron_launch::data_dir_held(&config.data_dir) {
+            if !remote && !zeron_launch::data_dir_held(&config.data_dir) {
                 self.spawner.borrow_mut().start_if_due(config);
             }
-            match rpc::connect(config.port, token.clone()).await {
+            match rpc::connect(target.clone()).await {
                 Ok(rpc) => {
                     delay = Duration::from_millis(250);
                     said = None;
@@ -403,9 +421,11 @@ impl Engine {
                     // (Started one, one this app started is still coming up,
                     // or an engine is about to let go of the data dir: it's a
                     // moment away, not worth backing off.)
-                    let mut spawner = self.spawner.borrow_mut();
-                    if spawner.start_if_due(config) || spawner.held() || spawner.starting() {
-                        delay = Duration::from_millis(100);
+                    if !remote {
+                        let mut spawner = self.spawner.borrow_mut();
+                        if spawner.start_if_due(config) || spawner.held() || spawner.starting() {
+                            delay = Duration::from_millis(100);
+                        }
                     }
                 }
                 // A new engine is writing its token: try again shortly. The
@@ -442,7 +462,7 @@ impl Engine {
             let waited = Instant::now();
             loop {
                 zgx::timer::sleep(delay.min(TOKEN_LOOK)).await;
-                let changed = refused.as_ref().is_some_and(|was| *was != rpc::read_token(&config.data_dir));
+                let changed = refused.as_ref().is_some_and(|was| *was != target.token());
                 if changed || waited.elapsed() >= delay {
                     break;
                 }

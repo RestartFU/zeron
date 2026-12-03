@@ -27,6 +27,19 @@ pub async fn quiesce_cli(ipc_port: u16, data_dir: &std::path::Path) -> anyhow::R
     std::process::exit(QUIESCE_BUSY_EXIT);
 }
 
+pub async fn pair_cli(ipc_port: u16, data_dir: &std::path::Path) -> anyhow::Result<()> {
+    let client = zeron_rpc::connect_ipc(ipc_port, Some(data_dir))
+        .await
+        .map_err(|e| anyhow::anyhow!("no engine listening on 127.0.0.1:{ipc_port} ({e}) — is `zeron headless` running?"))?;
+    let reply = client
+        .call(zeron_rpc::methods::PAIR_CREATE, serde_json::json!({}))
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!("Pairing code: {}", reply["code"].as_str().unwrap_or_default());
+    println!("Valid for 5 minutes, one use. Enter it in the app with this server's address.");
+    Ok(())
+}
+
 pub async fn sync_cli(ipc_port: u16, data_dir: &std::path::Path) -> anyhow::Result<()> {
     let client = zeron_rpc::connect_ipc(ipc_port, Some(data_dir))
         .await

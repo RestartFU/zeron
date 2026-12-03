@@ -12,6 +12,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{
 use tokio_tungstenite::tungstenite::http::StatusCode;
 
 use crate::ipc_auth::IpcTokens;
+use crate::pairing::{Pairing, PairingService};
 use crate::{ClientFrame, RpcError, RpcReply, RpcService, ServerFrame};
 
 /// The terminal a call must take effect in order for: its input and size.
@@ -214,7 +215,23 @@ pub async fn serve_ws_listener(listener: TcpListener, service: Arc<dyn RpcServic
 /// [`crate::agent_allowed`] methods and are served as
 /// [`crate::Caller::Agent`].
 pub async fn serve_ws_listener_scoped(listener: TcpListener, service: Arc<dyn RpcService>, tokens: IpcTokens) {
-    let tokens = Arc::new(tokens);
+    accept_loop(listener, service, Arc::new(Gate::Ipc(tokens))).await
+}
+
+/// The remote listener: a handshake presents a paired device's bearer, or a
+/// one-time pairing code that trades for one ([`crate::pairing`]). Every
+/// connection is served as the full-authority app, minus the pairing methods
+/// ([`PairingService`]), and ends the moment its device is revoked.
+pub async fn serve_remote_listener(listener: TcpListener, service: Arc<dyn RpcService>, pairing: Arc<Pairing>) {
+    accept_loop(listener, service, Arc::new(Gate::Remote(pairing))).await
+}
+
+enum Gate {
+    Ipc(IpcTokens),
+    Remote(Arc<Pairing>),
+}
+
+async fn accept_loop(listener: TcpListener, service: Arc<dyn RpcService>, tokens: Arc<Gate>) {
     loop {
         match listener.accept().await {
             Ok((stream, peer)) => {
@@ -287,7 +304,53 @@ impl RpcService for AgentGuard {
     }
 }
 
-async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens: Arc<IpcTokens>) {
+fn refuse(status: StatusCode, message: &str) -> ErrorResponse {
+    let mut err = ErrorResponse::new(Some(message.to_string()));
+    *err.status_mut() = status;
+    err
+}
+
+#[allow(clippy::result_large_err)]
+fn remote_authorize(
+    pairing: &Pairing,
+    req: &HandshakeRequest,
+    resp: &mut HandshakeResponse,
+) -> Result<String, ErrorResponse> {
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+    let headers = req.headers();
+    let bearer = headers
+        .get(tokio_tungstenite::tungstenite::http::header::AUTHORIZATION)
+        .and_then(|value| crate::ipc_auth::strip_bearer(value.as_bytes()))
+        .and_then(|token| std::str::from_utf8(token).ok());
+    if let Some(id) = bearer.and_then(|token| pairing.authenticate(token)) {
+        return Ok(id);
+    }
+    let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let Some(code) = text(crate::pairing::CODE_HEADER) else {
+        tracing::warn!("rpc: refusing a remote handshake without a device token or pairing code");
+        return Err(refuse(StatusCode::UNAUTHORIZED, "pair this device first"));
+    };
+    match pairing.redeem(code, text(crate::pairing::LABEL_HEADER).unwrap_or_default()) {
+        Ok(Some((id, token))) => {
+            tracing::info!(device = %id, "rpc: paired a new device");
+            if let (Ok(id), Ok(token)) = (HeaderValue::from_str(&id), HeaderValue::from_str(&token)) {
+                resp.headers_mut().insert(crate::pairing::ID_HEADER, id);
+                resp.headers_mut().insert(crate::pairing::TOKEN_HEADER, token);
+            }
+            Ok(id)
+        }
+        Ok(None) => {
+            tracing::warn!("rpc: refused a wrong, expired or used pairing code");
+            Err(refuse(StatusCode::UNAUTHORIZED, "wrong, expired or used pairing code"))
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "rpc: could not store the new device");
+            Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, "could not store the new device"))
+        }
+    }
+}
+
+async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, gate: Arc<Gate>) {
     // Two independent gates, both required:
     //
     // 1. Origin. Native viewports dial this socket without an `Origin`
@@ -305,8 +368,10 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
     // Set by the handshake when the agent-scoped token was presented: the
     // chat it says it serves.
     let scope: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+    let remote: std::sync::Mutex<Option<(PairingService, tokio::sync::broadcast::Receiver<String>)>> =
+        std::sync::Mutex::new(None);
     #[allow(clippy::result_large_err)]
-    let authorize = |req: &HandshakeRequest, resp: HandshakeResponse| {
+    let authorize = |req: &HandshakeRequest, mut resp: HandshakeResponse| {
         if let Some(origin) = req.headers().get("origin") {
             tracing::warn!(
                 origin = %String::from_utf8_lossy(origin.as_bytes()),
@@ -316,11 +381,26 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
             *err.status_mut() = StatusCode::FORBIDDEN;
             return Err(err);
         }
+        let tokens = match &*gate {
+            Gate::Ipc(tokens) => tokens,
+            Gate::Remote(pairing) => {
+                let feed = pairing.subscribe_revoked();
+                let id = remote_authorize(pairing, req, &mut resp)?;
+                let device = PairingService {
+                    inner: service.clone(),
+                    pairing: pairing.clone(),
+                    listening: true,
+                    device: Some(id),
+                };
+                *remote.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((device, feed));
+                return Ok(resp);
+            }
+        };
         let presented = req
             .headers()
             .get(tokio_tungstenite::tungstenite::http::header::AUTHORIZATION)
             .map(|value| value.as_bytes());
-        let Some(agent) = crate::ipc_auth::bearer_scope(&tokens, presented) else {
+        let Some(agent) = crate::ipc_auth::bearer_scope(tokens, presented) else {
             tracing::warn!(
                 presented = presented.is_some(),
                 "rpc: rejecting IPC handshake without the engine's bearer token"
@@ -371,7 +451,16 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
         Some(chat) => Arc::new(AgentGuard { inner: service, chat, pinned: false }),
         None => service,
     };
-    serve_connection(service, out_tx, in_rx).await;
+    match remote.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        Some((device, feed)) => {
+            let id = device.device.clone().unwrap_or_default();
+            tokio::select! {
+                () = serve_connection(Arc::new(device), out_tx, in_rx) => {}
+                () = crate::pairing::revoked(feed, &id) => tracing::info!(device = %id, "rpc: closed a revoked device"),
+            }
+        }
+        None => serve_connection(service, out_tx, in_rx).await,
+    }
     pump.abort();
 }
 
