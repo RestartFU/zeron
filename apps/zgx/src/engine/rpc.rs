@@ -147,13 +147,15 @@ const LOOPBACK_CONNECT: Duration = Duration::from_millis(250);
 
 fn dial_within(target: &Target, within: Duration) -> Result<Socket, DialError> {
     let connect = if target.is_remote() { within } else { within.min(LOOPBACK_CONNECT) };
-    open(&target.url(), target.token().as_deref(), None, within, connect).map(|(socket, _)| socket)
+    let bearer = target.token().map(|token| ("authorization", format!("Bearer {token}")));
+    open(&target.url(), bearer.as_slice(), within, connect).map(|(socket, _)| socket)
 }
 
 /// Pairs with the server at `url` using its one-time `code`: the device id
 /// and token it issues, to keep and present from now on.
 pub fn pair(url: &str, code: &str, label: &str) -> Result<(String, String), String> {
-    match open(url, None, Some((code, label)), DIAL_TIMEOUT, DIAL_TIMEOUT) {
+    let headers = [("x-zeron-pair", code.to_owned()), ("x-zeron-device-label", label.to_owned())];
+    match open(url, &headers, DIAL_TIMEOUT, DIAL_TIMEOUT) {
         Ok((mut socket, response)) => {
             let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
             let issued = header("x-zeron-device-id").zip(header("x-zeron-device-token"));
@@ -169,15 +171,12 @@ pub fn pair(url: &str, code: &str, label: &str) -> Result<(String, String), Stri
 
 fn open(
     url: &str,
-    token: Option<&str>,
-    pair: Option<(&str, &str)>,
+    headers: &[(&'static str, String)],
     within: Duration,
     connect: Duration,
 ) -> Result<(Socket, tungstenite::handshake::client::Response), DialError> {
     use tungstenite::client::IntoClientRequest;
-    use tungstenite::http::HeaderValue;
-    let other = |error: &dyn std::fmt::Display| DialError::Other(error.to_string());
-    let mut request = url.into_client_request().map_err(|error| other(&error))?;
+    let mut request = url.into_client_request().map_err(|error| DialError::Other(error.to_string()))?;
     let host = request.uri().host().unwrap_or_default().trim_matches(['[', ']']).to_owned();
     let port = request.uri().port_u16().unwrap_or(80);
     let address = (host.as_str(), port)
@@ -191,13 +190,9 @@ fn open(
     })?;
     let _ = stream.set_read_timeout(Some(within));
     let _ = stream.set_nodelay(true);
-    let header = |text: &str| HeaderValue::from_str(text).map_err(|_| DialError::Unauthorized);
-    if let Some(token) = token {
-        request.headers_mut().insert(tungstenite::http::header::AUTHORIZATION, header(&format!("Bearer {token}"))?);
-    }
-    if let Some((code, label)) = pair {
-        request.headers_mut().insert("x-zeron-pair", header(code)?);
-        request.headers_mut().insert("x-zeron-device-label", header(label)?);
+    for (name, value) in headers {
+        let value = tungstenite::http::HeaderValue::from_str(value).map_err(|_| DialError::Unauthorized)?;
+        request.headers_mut().insert(*name, value);
     }
     // A long reply can be large; local IPC allows up to 256 MiB.
     const LIMIT: usize = 256 << 20;
@@ -211,12 +206,7 @@ fn open(
         {
             Err(DialError::Unauthorized)
         }
-        Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response)))
-            if response.status().as_u16() == 429 =>
-        {
-            Err(DialError::Other("Too many wrong codes: the server won't pair for a minute.".into()))
-        }
-        Err(error) => Err(other(&error)),
+        Err(error) => Err(DialError::Other(error.to_string())),
     }
 }
 
@@ -825,6 +815,7 @@ mod tests {
         let url = format!("ws://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             while let Ok((stream, _)) = listener.accept() {
+                #[allow(clippy::result_large_err)]
                 let check = |request: &tungstenite::handshake::server::Request,
                              mut response: tungstenite::handshake::server::Response| {
                     let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok());

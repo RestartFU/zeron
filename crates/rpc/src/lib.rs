@@ -34,7 +34,6 @@ pub use device_room::{
     NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken, TokenError, TokenSource,
     decode_device_frame, device_room_ws_url, encode_device_frame, is_liveness_probe,
 };
-pub use client::pair_ws;
 pub use server::{
     agent_service, serve_connection, serve_remote_listener, serve_ws_listener, serve_ws_listener_scoped,
 };
@@ -221,11 +220,9 @@ pub mod methods {
     /// edge runs `zeron quiesce` before stopping the machine). Replies
     /// `{"quiesced":true}` or `{"quiesced":false,"busy":"<why>"}`.
     pub const QUIESCE_FOR_SLEEP: &str = "QuiesceForSleep";
-    /// Headless IPC only, never from a remote caller: `PairCreate` → a
-    /// one-time pairing code (`{code, expiresInSecs}`); `DeviceList` →
-    /// `{devices}`. `DeviceRevoke {id}` also from the device itself.
+    /// `PairCreate` (headless IPC only) → a one-time pairing code;
+    /// `DeviceRevoke` (a paired device only) ends that device's own access.
     pub const PAIR_CREATE: &str = "PairCreate";
-    pub const DEVICE_LIST: &str = "DeviceList";
     pub const DEVICE_REVOKE: &str = "DeviceRevoke";
     pub const AUTH_STATUS: &str = "AuthStatus";
     // AuthRpc mutations (feature-inventory §2 AuthRpc; IPC-only).

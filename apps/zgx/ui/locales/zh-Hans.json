@@ -2602,33 +2602,18 @@
       }
     },
     "servers": {
-      "title": "Servers",
-      "terms": "remote server pair pairing code headless address ssh tailscale",
-      "description": "Zeron servers you can drive from this app instead of this computer's engine. Start one with zeron headless --listen, then run zeron pair on it.",
-      "list": {
-        "label": "Servers",
-        "terms": "remote server use remove"
-      },
-      "add": {
-        "label": "Add a server",
-        "terms": "pair code address",
-        "title": "Add a server",
-        "failed": "Couldn't add the server",
-        "button": "Add server"
-      },
-      "local": "This computer",
-      "local_hint": "The engine running on this computer.",
-      "in_use": "In use",
-      "use": "Use",
-      "remove": "Remove",
-      "revoked": "access revoked",
-      "address": "Address",
-      "code": "Pairing code",
-      "code_hint": "One use, valid for five minutes: run `zeron pair` on the server.",
-      "plain_title": "This connection isn't encrypted",
-      "plain_body": "The address is outside your private networks. Traffic, including everything the agents do, can be read on the way. Use SSH, Tailscale or WireGuard.",
-      "unreachable": "The server couldn't be reached to end this device's access. Run `zeron devices revoke {id}` on it.",
-      "failed": "That didn't work."
+      "title": "服务器",
+      "terms": "remote server pair pairing code headless address 远程 服务器 配对 配对码 地址",
+      "description": "用 Zeron 服务器代替这台电脑的引擎。先用 zeron headless --listen 启动它，再输入它上面 zeron pair 打印的配对码。",
+      "local": "这台电脑",
+      "use": "使用",
+      "in_use": "使用中",
+      "remove": "移除",
+      "address": "地址",
+      "code": "配对码",
+      "add": "添加服务器",
+      "unrevoked": "已在此处移除，但无法连接服务器来终止这台设备的访问权限。",
+      "failed": "操作未成功。"
     }
   },
   "common": {

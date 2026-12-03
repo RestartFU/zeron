@@ -78,11 +78,6 @@ enum Command {
     /// Print a one-time pairing code (valid for 5 minutes) for adding this
     /// server in a desktop app. Needs `zeron headless --listen`.
     Pair,
-    /// List the apps paired with this server; `revoke <id>` ends one's access.
-    Devices {
-        #[command(subcommand)]
-        command: Option<DevicesCommand>,
-    },
     /// Live sync introspection from the running engine: per-room connection
     /// state, last pushed-frame/ack ages, rejoin/probe/resync counters.
     Sync,
@@ -393,18 +388,11 @@ fn non_empty(text: &str) -> Result<String, String> {
     }
 }
 
-#[derive(Subcommand)]
-pub enum DevicesCommand {
-    /// Remove a paired app's access, closing its connections.
-    Revoke { id: String },
-}
-
 /// A subcommand that runs the engine's own code in this process: what the
 /// engine helper (or a binary linking the engine) does with it.
 pub enum EngineCommand {
     Headless { listen: Option<std::net::SocketAddr> },
     Pair,
-    Devices(Option<DevicesCommand>),
     Engine,
     Login,
     Logout,
@@ -532,7 +520,6 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
     match cli.command {
         Some(Command::Headless { listen }) => engine(EngineCommand::Headless { listen }),
         Some(Command::Pair) => engine(EngineCommand::Pair),
-        Some(Command::Devices { command }) => engine(EngineCommand::Devices(command)),
         Some(Command::Engine) => engine(EngineCommand::Engine),
         Some(Command::Login) => engine(EngineCommand::Login),
         Some(Command::Logout) => engine(EngineCommand::Logout),
@@ -594,7 +581,6 @@ impl Command {
         match self {
             Self::Headless { .. }
             | Self::Pair
-            | Self::Devices { .. }
             | Self::Engine
             | Self::Login
             | Self::Logout
@@ -692,7 +678,6 @@ mod tests {
             &["sync"],
             &["quiesce"],
             &["pair"],
-            &["devices", "revoke"],
             &["mcp"],
             &["mcp", "list"],
             &["mcp", "add"],
@@ -730,7 +715,6 @@ mod tests {
             &["sync"],
             &["quiesce"],
             &["pair"],
-            &["devices"],
             &["headless", "--listen", "127.0.0.1:27655"],
             &["mcp"],
             &["plugin", "list"],

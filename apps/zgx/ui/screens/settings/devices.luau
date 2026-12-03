@@ -34,8 +34,7 @@ search.index(M.ID, ui.t("settings.devices.title"), ui.t("settings.devices.terms"
 	{ key = "devices", title = ui.t("settings.devices.yours.label"), terms = ui.t("settings.devices.yours.terms") },
 	{ key = "devices", title = ui.t("settings.devices.rename_one.label"), terms = ui.t("settings.devices.rename_one.terms") },
 	{ key = "devices", title = ui.t("settings.devices.remove_one.label"), terms = ui.t("settings.devices.remove_one.terms") },
-	{ key = "servers", title = ui.t("settings.servers.list.label"), terms = ui.t("settings.servers.terms") },
-	{ key = "servers", title = ui.t("settings.servers.add.label"), terms = ui.t("settings.servers.add.terms") },
+	{ key = "servers", title = ui.t("settings.servers.title"), terms = ui.t("settings.servers.terms") },
 })
 
 local PLATFORMS: { [string]: string } = {

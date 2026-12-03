@@ -79,12 +79,7 @@ where
 
 pub struct Engine {
     config: Result<Config, manager::Refusal>,
-    /// The engine this run works through: this computer's, or the paired
-    /// server chosen in Settings (`servers.json`, read once at launch).
     target: Option<Target>,
-    /// The server answered the saved device token with 401: its access was
-    /// revoked there, and nothing dials it again.
-    revoked: Cell<bool>,
     /// The connection, while there is one.
     rpc: RefCell<Option<Rpc>>,
     /// Its engine's workspace (`local`, `synced`, `development`), once asked.
@@ -128,7 +123,7 @@ pub fn get() -> Rc<Engine> {
 pub fn install(cx: &mut WindowContext) {
     let engine = get();
     *engine.tasks.borrow_mut() = Some(cx.tasks.clone());
-    if !engine.supervising.get() && !engine.revoked.get() {
+    if !engine.supervising.get() {
         engine.supervising.set(true);
         cx.tasks.spawn(engine.clone().supervise());
     }
@@ -170,7 +165,6 @@ impl Engine {
         Self {
             config,
             target,
-            revoked: Cell::new(false),
             rpc: RefCell::default(),
             scope: RefCell::default(),
             signed_in: Cell::new(false),
@@ -197,9 +191,8 @@ impl Engine {
         self.config.as_ref().ok().map(|c| (c.port, c.data_dir.clone()))
     }
 
-    /// How this app reaches and starts its own engine (none: refused, or a
-    /// paired server is in use, whose engine this app never starts, stops
-    /// or updates).
+    /// How this app reaches and starts its engine (none: refused, or a
+    /// paired server is in use).
     pub fn config(&self) -> Option<&Config> {
         self.config.as_ref().ok().filter(|_| !self.is_remote())
     }
@@ -208,14 +201,8 @@ impl Engine {
         self.target.as_ref()
     }
 
-    /// Whether this run works through a paired server: what runs on this
-    /// computer (its files, previews, plugins) isn't that engine's.
     pub fn is_remote(&self) -> bool {
         self.target.as_ref().is_some_and(Target::is_remote)
-    }
-
-    pub fn access_revoked(&self) -> bool {
-        self.revoked.get()
     }
 
     /// Asks the engine to stop: the connection ends and the supervisor
@@ -272,7 +259,7 @@ impl Engine {
     /// Whether no connection is to be said as "can't reach the engine". (With
     /// a connection, it's not asked.)
     pub fn unreachable(&self) -> bool {
-        says_unreachable(self.config.is_err() || self.revoked.get(), self.answered.get(), self.can_start(), self.down_since.get().elapsed())
+        says_unreachable(self.config.is_err(), self.answered.get(), self.can_start(), self.down_since.get().elapsed())
     }
 
     /// Whether this app can start an engine, should none answer.
@@ -287,7 +274,7 @@ impl Engine {
             if let Some(rpc) = self.rpc.borrow().clone().filter(|rpc| !rpc.is_closed()) {
                 return Some(rpc);
             }
-            if self.config.is_err() || self.revoked.get() || Instant::now() >= until {
+            if self.config.is_err() || Instant::now() >= until {
                 return None;
             }
             zgx::timer::sleep(Duration::from_millis(100)).await;
@@ -303,7 +290,7 @@ impl Engine {
                 return Some(rpc);
             }
             let waiting = keeps_waiting(self.answered.get(), self.can_start());
-            if self.config.is_err() || self.revoked.get() || (!waiting && Instant::now() >= until) {
+            if self.config.is_err() || (!waiting && Instant::now() >= until) {
                 return None;
             }
             zgx::timer::sleep(Duration::from_millis(100)).await;
@@ -440,15 +427,6 @@ impl Engine {
                             delay = Duration::from_millis(100);
                         }
                     }
-                }
-                Err(DialError::Unauthorized) if remote => {
-                    eprintln!("zeron-zgx: engine: the server refused this device's token; its access was revoked");
-                    self.revoked.set(true);
-                    let listeners = self.unreachable_listeners.borrow().clone();
-                    for listener in listeners {
-                        listener();
-                    }
-                    return;
                 }
                 // A new engine is writing its token: try again shortly. The
                 // same token refused twice: said once, and tried less often.

@@ -3,7 +3,7 @@
 //! an interface without the engine hands them to. Logging is set up by
 //! [`zeron_cli::run`] before these run.
 
-use zeron_cli::{DevicesCommand, EngineCommand};
+use zeron_cli::EngineCommand;
 
 use crate::{auth_cli, engine_config_from_env, ipc_cli, mcp_cli, plugin_cli};
 
@@ -18,8 +18,8 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
                     config.data_dir.clone(),
                     config.edge_url.clone(),
                 );
-                let engine = zeron_engine::Engine::new(config).listening_on(listen);
-                engine.run().await
+                let engine = zeron_engine::Engine::new(config);
+                engine.run(listen).await
             })
         }
         EngineCommand::Login => {
@@ -48,12 +48,6 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
             let runtime = tokio::runtime::Runtime::new()?;
             let config = engine_config_from_env();
             runtime.block_on(ipc_cli::pair_cli(config.ipc_port, &config.data_dir))
-        }
-        EngineCommand::Devices(command) => {
-            let runtime = tokio::runtime::Runtime::new()?;
-            let config = engine_config_from_env();
-            let revoke = command.map(|DevicesCommand::Revoke { id }| id);
-            runtime.block_on(ipc_cli::devices_cli(config.ipc_port, &config.data_dir, revoke))
         }
         EngineCommand::Mcp => crate::run_mcp(),
         EngineCommand::McpPool(args) => zeron_mcp::cli::run_mcp_command(&args),

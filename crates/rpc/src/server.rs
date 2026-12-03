@@ -12,7 +12,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{
 use tokio_tungstenite::tungstenite::http::StatusCode;
 
 use crate::ipc_auth::IpcTokens;
-use crate::pairing::{PairError, Pairing};
+use crate::pairing::{Pairing, PairingService};
 use crate::{ClientFrame, RpcError, RpcReply, RpcService, ServerFrame};
 
 /// The terminal a call must take effect in order for: its input and size.
@@ -221,7 +221,7 @@ pub async fn serve_ws_listener_scoped(listener: TcpListener, service: Arc<dyn Rp
 /// The remote listener: a handshake presents a paired device's bearer, or a
 /// one-time pairing code that trades for one ([`crate::pairing`]). Every
 /// connection is served as the full-authority app, minus the pairing methods
-/// ([`RemoteGuard`]), and ends the moment its device is revoked.
+/// ([`PairingService`]), and ends the moment its device is revoked.
 pub async fn serve_remote_listener(listener: TcpListener, service: Arc<dyn RpcService>, pairing: Arc<Pairing>) {
     accept_loop(listener, service, Arc::new(Gate::Remote(pairing))).await
 }
@@ -304,36 +304,6 @@ impl RpcService for AgentGuard {
     }
 }
 
-/// A remote device's view of the service: everything the app may do, except
-/// minting pairing codes and listing devices, which stay on the server
-/// itself; a device may revoke only its own pairing.
-struct RemoteGuard {
-    inner: Arc<dyn RpcService>,
-    pairing: Arc<Pairing>,
-    device: String,
-}
-
-#[async_trait::async_trait]
-impl RpcService for RemoteGuard {
-    async fn handle(&self, method: &str, params: serde_json::Value) -> Result<crate::RpcReply, RpcError> {
-        match method {
-            crate::methods::PAIR_CREATE | crate::methods::DEVICE_LIST => Err(RpcError::Failed(format!(
-                "{method} is only open on the server itself"
-            ))),
-            crate::methods::DEVICE_REVOKE => {
-                if params.get("id").and_then(serde_json::Value::as_str) != Some(self.device.as_str()) {
-                    return Err(RpcError::Failed(
-                        "a paired device may only revoke its own access".into(),
-                    ));
-                }
-                let removed = self.pairing.revoke(&self.device).map_err(|e| RpcError::Failed(e.to_string()))?;
-                crate::RpcReply::value(&serde_json::json!({ "revoked": removed }))
-            }
-            _ => self.inner.handle(method, params).await,
-        }
-    }
-}
-
 fn refuse(status: StatusCode, message: &str) -> ErrorResponse {
     let mut err = ErrorResponse::new(Some(message.to_string()));
     *err.status_mut() = status;
@@ -361,23 +331,19 @@ fn remote_authorize(
         return Err(refuse(StatusCode::UNAUTHORIZED, "pair this device first"));
     };
     match pairing.redeem(code, text(crate::pairing::LABEL_HEADER).unwrap_or_default()) {
-        Ok((device, token)) => {
-            tracing::info!(device = %device.id, "rpc: paired a new device");
-            if let (Ok(id), Ok(token)) = (HeaderValue::from_str(&device.id), HeaderValue::from_str(&token)) {
+        Ok(Some((id, token))) => {
+            tracing::info!(device = %id, "rpc: paired a new device");
+            if let (Ok(id), Ok(token)) = (HeaderValue::from_str(&id), HeaderValue::from_str(&token)) {
                 resp.headers_mut().insert(crate::pairing::ID_HEADER, id);
                 resp.headers_mut().insert(crate::pairing::TOKEN_HEADER, token);
             }
-            Ok(device.id)
+            Ok(id)
         }
-        Err(PairError::Refused) => {
+        Ok(None) => {
             tracing::warn!("rpc: refused a wrong, expired or used pairing code");
             Err(refuse(StatusCode::UNAUTHORIZED, "wrong, expired or used pairing code"))
         }
-        Err(PairError::LockedOut) => {
-            tracing::warn!("rpc: pairing locked after repeated failures");
-            Err(refuse(StatusCode::TOO_MANY_REQUESTS, "too many failed attempts; try again later"))
-        }
-        Err(PairError::Io(err)) => {
+        Err(err) => {
             tracing::error!(error = %err, "rpc: could not store the new device");
             Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, "could not store the new device"))
         }
@@ -402,11 +368,8 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, gate: 
     // Set by the handshake when the agent-scoped token was presented: the
     // chat it says it serves.
     let scope: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
-    let device: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-    let revoked = match &*gate {
-        Gate::Remote(pairing) => Some(pairing.subscribe_revoked()),
-        Gate::Ipc(_) => None,
-    };
+    let remote: std::sync::Mutex<Option<(PairingService, tokio::sync::broadcast::Receiver<String>)>> =
+        std::sync::Mutex::new(None);
     #[allow(clippy::result_large_err)]
     let authorize = |req: &HandshakeRequest, mut resp: HandshakeResponse| {
         if let Some(origin) = req.headers().get("origin") {
@@ -421,8 +384,15 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, gate: 
         let tokens = match &*gate {
             Gate::Ipc(tokens) => tokens,
             Gate::Remote(pairing) => {
+                let feed = pairing.subscribe_revoked();
                 let id = remote_authorize(pairing, req, &mut resp)?;
-                *device.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id);
+                let device = PairingService {
+                    inner: service.clone(),
+                    pairing: pairing.clone(),
+                    listening: true,
+                    device: Some(id),
+                };
+                *remote.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((device, feed));
                 return Ok(resp);
             }
         };
@@ -477,24 +447,19 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, gate: 
         }
     });
 
-    let device = device.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let service: Arc<dyn RpcService> = match (&*gate, &device) {
-        (Gate::Remote(pairing), Some(id)) => {
-            Arc::new(RemoteGuard { inner: service, pairing: pairing.clone(), device: id.clone() })
-        }
-        _ => match scope.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
-            Some(chat) => Arc::new(AgentGuard { inner: service, chat, pinned: false }),
-            None => service,
-        },
+    let service: Arc<dyn RpcService> = match scope.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        Some(chat) => Arc::new(AgentGuard { inner: service, chat, pinned: false }),
+        None => service,
     };
-    match (revoked, device) {
-        (Some(feed), Some(id)) => {
+    match remote.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        Some((device, feed)) => {
+            let id = device.device.clone().unwrap_or_default();
             tokio::select! {
-                () = serve_connection(service, out_tx, in_rx) => {}
+                () = serve_connection(Arc::new(device), out_tx, in_rx) => {}
                 () = crate::pairing::revoked(feed, &id) => tracing::info!(device = %id, "rpc: closed a revoked device"),
             }
         }
-        _ => serve_connection(service, out_tx, in_rx).await,
+        None => serve_connection(service, out_tx, in_rx).await,
     }
     pump.abort();
 }

@@ -854,7 +854,6 @@ impl EngineCore {
 
 pub struct Engine {
     pub config: EngineConfig,
-    pub listen: Option<std::net::SocketAddr>,
 }
 
 /// A fully assembled identity-scoped engine plus the relay handle whose lifetime
@@ -975,12 +974,7 @@ impl Drop for EngineRuntime {
 
 impl Engine {
     pub fn new(config: EngineConfig) -> Self {
-        Self { config, listen: None }
-    }
-
-    pub fn listening_on(mut self, addr: Option<std::net::SocketAddr>) -> Self {
-        self.listen = addr;
-        self
+        Self { config }
     }
 
     /// Resolve the shared dev/WorkOS auth configuration for headed and headless
@@ -1447,8 +1441,7 @@ impl Engine {
     /// Run until ctrl-c: auth (dev or WorkOS), sessions engine + doc host + command
     /// executor, IPC server, and — when edge+auth are ready — the device-room host
     /// relay + peer link cache (targetDeviceId routing).
-    pub async fn run(self) -> anyhow::Result<()> {
-        let listen = self.listen;
+    pub async fn run(self, listen: Option<std::net::SocketAddr>) -> anyhow::Result<()> {
         let mut config = self.config;
         tracing::info!(data_dir = %config.data_dir.display(), "engine starting");
         sessions::expect_ipc_port(true);
@@ -1509,13 +1502,21 @@ impl Engine {
                 inner: core_service.clone(),
                 pairing: pairing.clone(),
                 listening: listen.is_some(),
+                device: None,
             }),
             doc_host: runtime.core().doc_host.clone(),
             stop_tx,
             data_dir: config.data_dir.clone(),
         });
         let server = serve_ipc(config.ipc_port, &config.data_dir, service).await?;
-        let remote = serve_remote_if(listen, core_service, pairing).await?;
+        let remote = match listen {
+            Some(addr) => {
+                let listener = tokio::net::TcpListener::bind(addr).await?;
+                tracing::warn!(addr = %listener.local_addr()?, "remote server listening: unencrypted, pair only over a trusted network");
+                Some(tokio::spawn(zeron_rpc::serve_remote_listener(listener, core_service, pairing)))
+            }
+            None => None,
+        };
         // Only a port this process actually serves goes to agents: the
         // injected MCP server must dial back into THIS engine. (Its bearer
         // first: a run revived on boot waits on the port, then reads both.)
@@ -1565,7 +1566,7 @@ impl Engine {
         tracing::info!("shutting down");
         corruption_watch.abort();
         server.abort();
-        if let Some((_, remote)) = &remote {
+        if let Some(remote) = &remote {
             remote.abort();
         }
         // No token refresh mid-exchange when the next engine takes over the
@@ -1675,27 +1676,6 @@ pub async fn serve_ipc(
     tracing::info!(port, "IPC server listening");
     Ok(tokio::spawn(zeron_rpc::serve_ws_listener_scoped(
         listener, service, tokens,
-    )))
-}
-
-/// The remote listener of `zeron headless --listen <addr>`, with the address
-/// it bound; nothing when no address was given, so a server not told to
-/// accept remote connections has no remote socket at all. Plain `ws://`, no
-/// TLS: reach it over SSH, a VPN or a TLS proxy.
-pub async fn serve_remote_if(
-    listen: Option<std::net::SocketAddr>,
-    service: std::sync::Arc<dyn zeron_rpc::RpcService>,
-    pairing: std::sync::Arc<zeron_rpc::pairing::Pairing>,
-) -> std::io::Result<Option<(std::net::SocketAddr, tokio::task::JoinHandle<()>)>> {
-    let Some(addr) = listen else {
-        return Ok(None);
-    };
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    let bound = listener.local_addr()?;
-    tracing::warn!(addr = %bound, "remote server listening: unencrypted, pair only over a trusted network");
-    Ok(Some((
-        bound,
-        tokio::spawn(zeron_rpc::serve_remote_listener(listener, service, pairing)),
     )))
 }
 
@@ -2221,44 +2201,5 @@ mod revival_tests {
         for scope in [WorkspaceScope::Local, WorkspaceScope::Development] {
             assert!(!forgoes_revival(scope, &AuthState::SignedOut));
         }
-    }
-}
-
-#[cfg(test)]
-mod remote_listener_tests {
-    use super::*;
-
-    struct Nothing;
-
-    #[async_trait]
-    impl RpcService for Nothing {
-        async fn handle(&self, _: &str, _: serde_json::Value) -> Result<RpcReply, RpcError> {
-            RpcReply::value(&serde_json::json!({}))
-        }
-    }
-
-    fn pairing() -> Arc<zeron_rpc::pairing::Pairing> {
-        let dir = tempfile::tempdir().unwrap();
-        Arc::new(zeron_rpc::pairing::Pairing::open(dir.path()).unwrap())
-    }
-
-    #[tokio::test]
-    async fn no_listen_address_means_no_remote_socket() {
-        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = taken.local_addr().unwrap();
-        drop(taken);
-        let none = serve_remote_if(None, Arc::new(Nothing), pairing()).await.unwrap();
-        assert!(none.is_none());
-        assert!(tokio::net::TcpStream::connect(addr).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn a_listen_address_serves_a_remote_socket() {
-        let (bound, task) = serve_remote_if(Some("127.0.0.1:0".parse().unwrap()), Arc::new(Nothing), pairing())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(tokio::net::TcpStream::connect(bound).await.is_ok());
-        task.abort();
     }
 }

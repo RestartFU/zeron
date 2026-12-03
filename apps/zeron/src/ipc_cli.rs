@@ -27,48 +27,16 @@ pub async fn quiesce_cli(ipc_port: u16, data_dir: &std::path::Path) -> anyhow::R
     std::process::exit(QUIESCE_BUSY_EXIT);
 }
 
-async fn local_engine(ipc_port: u16, data_dir: &std::path::Path) -> anyhow::Result<zeron_rpc::RpcClient> {
-    zeron_rpc::connect_ipc(ipc_port, Some(data_dir))
-        .await
-        .map_err(|e| anyhow::anyhow!("no engine listening on 127.0.0.1:{ipc_port} ({e}) — is `zeron headless` running?"))
-}
-
-/// `zeron pair`: a one-time code for adding this server in the desktop app.
 pub async fn pair_cli(ipc_port: u16, data_dir: &std::path::Path) -> anyhow::Result<()> {
-    let client = local_engine(ipc_port, data_dir).await?;
+    let client = zeron_rpc::connect_ipc(ipc_port, Some(data_dir))
+        .await
+        .map_err(|e| anyhow::anyhow!("no engine listening on 127.0.0.1:{ipc_port} ({e}) — is `zeron headless` running?"))?;
     let reply = client
-        .call_as::<zeron_rpc::pairing::PairCode>(zeron_rpc::methods::PAIR_CREATE, serde_json::json!({}))
+        .call(zeron_rpc::methods::PAIR_CREATE, serde_json::json!({}))
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    println!("Pairing code: {}", reply.code);
-    println!("Valid for {} minutes, one use. Enter it in the app with this server's address.", reply.expires_in_secs / 60);
-    Ok(())
-}
-
-/// `zeron devices [revoke <id>]`: the apps paired with this server.
-pub async fn devices_cli(ipc_port: u16, data_dir: &std::path::Path, revoke: Option<String>) -> anyhow::Result<()> {
-    let client = local_engine(ipc_port, data_dir).await?;
-    if let Some(id) = revoke {
-        let reply = client
-            .call(zeron_rpc::methods::DEVICE_REVOKE, serde_json::json!({ "id": id }))
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        anyhow::ensure!(reply["revoked"].as_bool() == Some(true), "no paired device {id}");
-        println!("Revoked {id}");
-        return Ok(());
-    }
-    let reply = client
-        .call(zeron_rpc::methods::DEVICE_LIST, serde_json::json!({}))
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let devices: Vec<zeron_rpc::pairing::PairedDevice> =
-        serde_json::from_value(reply["devices"].clone()).unwrap_or_default();
-    if devices.is_empty() {
-        println!("No paired devices.");
-    }
-    for device in devices {
-        println!("{}  {}  paired {}", device.id, device.label, device.created);
-    }
+    println!("Pairing code: {}", reply["code"].as_str().unwrap_or_default());
+    println!("Valid for 5 minutes, one use. Enter it in the app with this server's address.");
     Ok(())
 }
 
