@@ -104,11 +104,12 @@ pub fn decide(check: &Json, ask: impl FnOnce(usize) -> Choice) -> Option<Json> {
 
 /// After the app's windows have closed, as it quits.
 pub fn after_quit() {
-    let Some((port, data_dir)) = crate::engine::get().ipc_endpoint() else {
+    let engine = crate::engine::get();
+    let Some(target) = engine.target().filter(|target| !target.is_remote()) else {
         return;
     };
     let call = |method: &str, params: Json| {
-        crate::engine::rpc::call_blocking(port, &data_dir, method, params, Duration::from_secs(5))
+        crate::engine::rpc::call_blocking(target, method, params, Duration::from_secs(5))
     };
     let check = match call("QuitCheck", json!({})) {
         Ok(check) => check,

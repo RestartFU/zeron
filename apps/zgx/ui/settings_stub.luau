@@ -130,6 +130,7 @@ local engine: { [string]: any } = {
 	GetZeronMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
 	GetBackgroundSettings = { keepRunningAfterQuit = true },
 }
+local server_list = ui.state("settings_stub_servers", {} :: { any })
 local banners = { desktop = true, background_only = true, agent_updates = true }
 
 local function find(list: { any }, id: string): number?
@@ -345,6 +346,30 @@ local answers: { [string]: (arg: any) -> any } = {
 			return settled(engine[get])
 		end
 		return settled(engine[m])
+	end,
+	["servers.add"] = function(arg: any)
+		if arg.code ~= "GOODCODE" then
+			return settled(nil, "The server refused that code: it may be wrong, expired or already used.")
+		end
+		local list = table.clone(server_list:peek())
+		table.insert(list, { id = "dev1", name = arg.address, url = `ws://{arg.address}`, exposed = not string.find(arg.address, "100.64.", 1, true) })
+		server_list:set(list)
+		require("@account/servers").now:set({ remote = false, revoked = false, servers = list } :: any)
+		return settled({ id = "dev1", exposed = list[#list].exposed })
+	end,
+	["servers.remove"] = function(arg: any)
+		local list = {}
+		for _, s in server_list:peek() do
+			if s.id ~= arg.id then
+				table.insert(list, s)
+			end
+		end
+		server_list:set(list)
+		require("@account/servers").now:set({ remote = false, revoked = false, servers = list } :: any)
+		return settled({ revoked = true, was_active = false })
+	end,
+	["servers.select"] = function()
+		return settled(nil)
 	end,
 	["notifications.get"] = function()
 		if refuse:peek() then

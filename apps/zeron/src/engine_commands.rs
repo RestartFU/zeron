@@ -3,13 +3,13 @@
 //! an interface without the engine hands them to. Logging is set up by
 //! [`zeron_cli::run`] before these run.
 
-use zeron_cli::EngineCommand;
+use zeron_cli::{DevicesCommand, EngineCommand};
 
 use crate::{auth_cli, engine_config_from_env, ipc_cli, mcp_cli, plugin_cli};
 
 pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
     match command {
-        EngineCommand::Headless => {
+        EngineCommand::Headless { listen } => {
             crate::crash::install_panic_hook();
             let config = engine_config_from_env();
             let runtime = tokio::runtime::Runtime::new()?;
@@ -18,7 +18,7 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
                     config.data_dir.clone(),
                     config.edge_url.clone(),
                 );
-                let engine = zeron_engine::Engine::new(config);
+                let engine = zeron_engine::Engine::new(config).listening_on(listen);
                 engine.run().await
             })
         }
@@ -43,6 +43,17 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
             let runtime = tokio::runtime::Runtime::new()?;
             let config = engine_config_from_env();
             runtime.block_on(ipc_cli::quiesce_cli(config.ipc_port, &config.data_dir))
+        }
+        EngineCommand::Pair => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let config = engine_config_from_env();
+            runtime.block_on(ipc_cli::pair_cli(config.ipc_port, &config.data_dir))
+        }
+        EngineCommand::Devices(command) => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let config = engine_config_from_env();
+            let revoke = command.map(|DevicesCommand::Revoke { id }| id);
+            runtime.block_on(ipc_cli::devices_cli(config.ipc_port, &config.data_dir, revoke))
         }
         EngineCommand::Mcp => crate::run_mcp(),
         EngineCommand::McpPool(args) => zeron_mcp::cli::run_mcp_command(&args),

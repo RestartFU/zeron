@@ -22,6 +22,7 @@ mod caller;
 mod client;
 pub mod device_room;
 pub mod ipc_auth;
+pub mod pairing;
 mod server;
 mod ws;
 
@@ -33,7 +34,10 @@ pub use device_room::{
     NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken, TokenError, TokenSource,
     decode_device_frame, device_room_ws_url, encode_device_frame, is_liveness_probe,
 };
-pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
+pub use client::pair_ws;
+pub use server::{
+    agent_service, serve_connection, serve_remote_listener, serve_ws_listener, serve_ws_listener_scoped,
+};
 
 /// RPC method names — single source of truth for both ends.
 /// Full surface: docs/research/feature-inventory.md §2.
@@ -217,6 +221,12 @@ pub mod methods {
     /// edge runs `zeron quiesce` before stopping the machine). Replies
     /// `{"quiesced":true}` or `{"quiesced":false,"busy":"<why>"}`.
     pub const QUIESCE_FOR_SLEEP: &str = "QuiesceForSleep";
+    /// Headless IPC only, never from a remote caller: `PairCreate` → a
+    /// one-time pairing code (`{code, expiresInSecs}`); `DeviceList` →
+    /// `{devices}`. `DeviceRevoke {id}` also from the device itself.
+    pub const PAIR_CREATE: &str = "PairCreate";
+    pub const DEVICE_LIST: &str = "DeviceList";
+    pub const DEVICE_REVOKE: &str = "DeviceRevoke";
     pub const AUTH_STATUS: &str = "AuthStatus";
     // AuthRpc mutations (feature-inventory §2 AuthRpc; IPC-only).
     pub const SIGN_IN: &str = "SignIn";

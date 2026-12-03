@@ -56,7 +56,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run the engine without a UI (local-only unless a saved session enables sync).
-    Headless,
+    Headless {
+        /// Also accept remote apps on this address (for example 0.0.0.0:27655),
+        /// paired with `zeron pair`. Plain WebSocket, no TLS: reach it over
+        /// SSH, a VPN such as Tailscale or WireGuard, or a TLS proxy. Without
+        /// it, nothing listens beyond this machine.
+        #[arg(long, value_name = "ADDR")]
+        listen: Option<std::net::SocketAddr>,
+    },
     /// The desktop app's background engine (`zeron-engine` where it ships
     /// separately): started by the app, it keeps sessions running with the
     /// app closed.
@@ -68,6 +75,14 @@ enum Command {
     Logout,
     /// Show workspace mode, optional auth, and engine status.
     Status,
+    /// Print a one-time pairing code (valid for 5 minutes) for adding this
+    /// server in a desktop app. Needs `zeron headless --listen`.
+    Pair,
+    /// List the apps paired with this server; `revoke <id>` ends one's access.
+    Devices {
+        #[command(subcommand)]
+        command: Option<DevicesCommand>,
+    },
     /// Live sync introspection from the running engine: per-room connection
     /// state, last pushed-frame/ack ages, rejoin/probe/resync counters.
     Sync,
@@ -378,10 +393,18 @@ fn non_empty(text: &str) -> Result<String, String> {
     }
 }
 
+#[derive(Subcommand)]
+pub enum DevicesCommand {
+    /// Remove a paired app's access, closing its connections.
+    Revoke { id: String },
+}
+
 /// A subcommand that runs the engine's own code in this process: what the
 /// engine helper (or a binary linking the engine) does with it.
 pub enum EngineCommand {
-    Headless,
+    Headless { listen: Option<std::net::SocketAddr> },
+    Pair,
+    Devices(Option<DevicesCommand>),
     Engine,
     Login,
     Logout,
@@ -451,7 +474,7 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         // install that's only ever run headless must lose the image an update
         // set aside too.
         #[cfg(windows)]
-        if matches!(&cli.command, Some(Command::Headless) | Some(Command::Engine)) {
+        if matches!(&cli.command, Some(Command::Headless { .. }) | Some(Command::Engine)) {
             zeron_update::windows::cleanup_previous_image();
         }
         let exe = match std::env::current_exe() {
@@ -468,11 +491,11 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         }
     } else if matches!(
         &cli.command,
-        None | Some(Command::Headless) | Some(Command::Engine)
+        None | Some(Command::Headless { .. }) | Some(Command::Engine)
     ) {
         zeron_update::windows::cleanup_previous_image();
     }
-    let long_running = matches!(&cli.command, None | Some(Command::Headless));
+    let long_running = matches!(&cli.command, None | Some(Command::Headless { .. }));
     let mode = if cli.command.is_some() {
         "headless"
     } else {
@@ -507,7 +530,9 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         Engines::Helper => unreachable!("engine commands run in the helper"),
     };
     match cli.command {
-        Some(Command::Headless) => engine(EngineCommand::Headless),
+        Some(Command::Headless { listen }) => engine(EngineCommand::Headless { listen }),
+        Some(Command::Pair) => engine(EngineCommand::Pair),
+        Some(Command::Devices { command }) => engine(EngineCommand::Devices(command)),
         Some(Command::Engine) => engine(EngineCommand::Engine),
         Some(Command::Login) => engine(EngineCommand::Login),
         Some(Command::Logout) => engine(EngineCommand::Logout),
@@ -567,7 +592,9 @@ impl Command {
     /// Whether it runs the engine's code ([`EngineCommand`]).
     fn runs_engine(&self) -> bool {
         match self {
-            Self::Headless
+            Self::Headless { .. }
+            | Self::Pair
+            | Self::Devices { .. }
             | Self::Engine
             | Self::Login
             | Self::Logout
@@ -664,6 +691,8 @@ mod tests {
             &["status"],
             &["sync"],
             &["quiesce"],
+            &["pair"],
+            &["devices", "revoke"],
             &["mcp"],
             &["mcp", "list"],
             &["mcp", "add"],
@@ -700,6 +729,9 @@ mod tests {
             &["status"],
             &["sync"],
             &["quiesce"],
+            &["pair"],
+            &["devices"],
+            &["headless", "--listen", "127.0.0.1:27655"],
             &["mcp"],
             &["plugin", "list"],
             &["plugin", "export", "focus"],

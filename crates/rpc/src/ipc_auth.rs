@@ -216,7 +216,7 @@ pub(crate) fn bearer_matches(expected: &str, header: Option<&[u8]>) -> bool {
     constant_time_eq(presented, expected.as_bytes())
 }
 
-fn strip_bearer(header: &[u8]) -> Option<&[u8]> {
+pub(crate) fn strip_bearer(header: &[u8]) -> Option<&[u8]> {
     const SCHEME: &[u8] = b"bearer ";
     if header.len() < SCHEME.len() || !header[..SCHEME.len()].eq_ignore_ascii_case(SCHEME) {
         return None;
@@ -224,7 +224,7 @@ fn strip_bearer(header: &[u8]) -> Option<&[u8]> {
     Some(header[SCHEME.len()..].trim_ascii())
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -232,7 +232,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {

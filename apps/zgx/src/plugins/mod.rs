@@ -372,7 +372,11 @@ const PRELOAD_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 /// nothing. Only what the engine says is loaded, as ever: with no engine
 /// running (a cold start), or none answering in `PRELOAD_WAIT`, nothing.
 fn preload(b: &Rc<Bridge>) {
-    let Some((port, data_dir)) = engine::get().ipc_endpoint() else { return };
+    let engine = engine::get();
+    let (Some(target), Some((_, data_dir))) = (engine.target(), engine.ipc_endpoint()) else { return };
+    if engine.is_remote() {
+        return;
+    }
     // No engine was running at launch (none holds its data dir, or the one
     // that does is the one this launch started, still coming up): there's
     // none yet to ask, so none is dialled, as on a cold start before (on
@@ -380,7 +384,7 @@ fn preload(b: &Rc<Bridge>) {
     if engine::get().started_engine() || !zeron_launch::data_dir_held(&data_dir) {
         return;
     }
-    let Some(list) = crate::engine::rpc::ask_now(port, &data_dir, "WatchPlugins", json!({}), PRELOAD_WAIT) else {
+    let Some(list) = crate::engine::rpc::ask_now(target, "WatchPlugins", json!({}), PRELOAD_WAIT) else {
         return;
     };
     if list.get("plugins").is_some_and(Json::is_array) {
@@ -389,6 +393,11 @@ fn preload(b: &Rc<Bridge>) {
 }
 
 fn connect(b: &Rc<Bridge>, rpc: &Rpc) {
+    // Plugins and templates are files on this computer that the engine scans
+    // and publishes: a paired server's engine can't see or serve them.
+    if engine::get().is_remote() {
+        return;
+    }
     // Zeron's own plugins, shipped beside the app's scripts: the engine
     // scans them with yours (each connection: an engine started again
     // forgets).

@@ -462,7 +462,32 @@ enum DialError {
     Other(RpcError),
 }
 
+/// Pair with a remote server: dial `url` presenting a one-time `code`; the
+/// server answers the handshake with the device's id and long-lived token.
+pub async fn pair_ws(url: &str, code: &str, label: &str) -> Result<(RpcClient, String, String), RpcError> {
+    let (client, headers) = dial_with(url, None, Some((code, label)))
+        .await
+        .map_err(|error| match error {
+            DialError::Unauthorized => RpcError::Transport("the server refused this pairing code".into()),
+            DialError::Malformed => RpcError::Transport("malformed pairing code".into()),
+            DialError::Other(error) => error,
+        })?;
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    match (header(crate::pairing::ID_HEADER), header(crate::pairing::TOKEN_HEADER)) {
+        (Some(id), Some(token)) => Ok((client, id, token)),
+        _ => Err(RpcError::Transport("the server did not issue a device token".into())),
+    }
+}
+
 async fn dial(url: &str, token: Option<&str>) -> Result<RpcClient, DialError> {
+    dial_with(url, token, None).await.map(|(client, _)| client)
+}
+
+async fn dial_with(
+    url: &str,
+    token: Option<&str>,
+    pair: Option<(&str, &str)>,
+) -> Result<(RpcClient, tokio_tungstenite::tungstenite::http::HeaderMap), DialError> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode, header};
 
@@ -474,6 +499,11 @@ async fn dial(url: &str, token: Option<&str>) -> Result<RpcClient, DialError> {
             HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| DialError::Malformed)?;
         request.headers_mut().insert(header::AUTHORIZATION, value);
     }
+    if let Some((code, label)) = pair {
+        let header = |text: &str| HeaderValue::from_str(text).map_err(|_| DialError::Malformed);
+        request.headers_mut().insert(crate::pairing::CODE_HEADER, header(code)?);
+        request.headers_mut().insert(crate::pairing::LABEL_HEADER, header(label)?);
+    }
     // An agent's MCP server says which chat it serves, for the engine's
     // record of who asked (claimed, never an authority).
     if let Some(chat) = std::env::var("ZERON_CHAT_ID").ok().filter(|c| !c.is_empty())
@@ -481,7 +511,7 @@ async fn dial(url: &str, token: Option<&str>) -> Result<RpcClient, DialError> {
     {
         request.headers_mut().insert(crate::ipc_auth::CHAT_HEADER, value);
     }
-    let (ws, _) = tokio::time::timeout(
+    let (ws, response) = tokio::time::timeout(
         CONNECT_TIMEOUT,
         // Nagle off: terminal keystrokes are tiny frames that must not wait
         // for the previous one's ACK.
@@ -508,5 +538,5 @@ async fn dial(url: &str, token: Option<&str>) -> Result<RpcClient, DialError> {
             let _ = close_reason.set(reason);
         }
     });
-    Ok(client)
+    Ok((client, response.headers().clone()))
 }

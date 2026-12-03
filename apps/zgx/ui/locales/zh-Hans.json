@@ -2600,6 +2600,35 @@
         "notice_enable": "一个智能体请求开启 {name}",
         "notice_disable": "一个智能体请求关闭 {name}"
       }
+    },
+    "servers": {
+      "title": "Servers",
+      "terms": "remote server pair pairing code headless address ssh tailscale",
+      "description": "Zeron servers you can drive from this app instead of this computer's engine. Start one with zeron headless --listen, then run zeron pair on it.",
+      "list": {
+        "label": "Servers",
+        "terms": "remote server use remove"
+      },
+      "add": {
+        "label": "Add a server",
+        "terms": "pair code address",
+        "title": "Add a server",
+        "failed": "Couldn't add the server",
+        "button": "Add server"
+      },
+      "local": "This computer",
+      "local_hint": "The engine running on this computer.",
+      "in_use": "In use",
+      "use": "Use",
+      "remove": "Remove",
+      "revoked": "access revoked",
+      "address": "Address",
+      "code": "Pairing code",
+      "code_hint": "One use, valid for five minutes: run `zeron pair` on the server.",
+      "plain_title": "This connection isn't encrypted",
+      "plain_body": "The address is outside your private networks. Traffic, including everything the agents do, can be read on the way. Use SSH, Tailscale or WireGuard.",
+      "unreachable": "The server couldn't be reached to end this device's access. Run `zeron devices revoke {id}` on it.",
+      "failed": "That didn't work."
     }
   },
   "common": {

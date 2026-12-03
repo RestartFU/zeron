@@ -657,6 +657,9 @@ impl Files {
 
     /// Whether `target` is on this Mac.
     async fn is_local(&self, target: &Value) -> bool {
+        if engine::get().is_remote() {
+            return false;
+        }
         match opt_text(target.field("device")) {
             None => true,
             Some(device) => self.local_device().await.is_some_and(|local| local == device),

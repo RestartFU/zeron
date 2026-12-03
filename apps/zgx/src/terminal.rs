@@ -38,7 +38,7 @@
 
 use std::{
     io::Write,
-    net::{SocketAddr, TcpStream},
+    net::TcpStream,
     path::PathBuf,
     time::Duration,
 };
@@ -389,17 +389,12 @@ fn parse(args: &[String]) -> Result<Args, String> {
 
 type Socket = tungstenite::WebSocket<TcpStream>;
 
-fn dial(port: u16, token: Option<&str>) -> Result<Socket, String> {
-    use tungstenite::client::IntoClientRequest;
-    let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let stream = TcpStream::connect_timeout(&address, Duration::from_secs(5)).map_err(|e| e.to_string())?;
-    let _ = stream.set_nodelay(true);
-    let mut request = format!("ws://127.0.0.1:{port}").into_client_request().map_err(|e| e.to_string())?;
-    if let Some(token) = token {
-        let value = tungstenite::http::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|e| e.to_string())?;
-        request.headers_mut().insert(tungstenite::http::header::AUTHORIZATION, value);
-    }
-    let (socket, _) = tungstenite::client::client(request, stream).map_err(|e| e.to_string())?;
+fn dial(target: &engine::servers::Target) -> Result<Socket, String> {
+    let socket = rpc::dial(target).map_err(|error| match error {
+        rpc::DialError::Refused => "nothing answers".to_owned(),
+        rpc::DialError::Unauthorized => "the engine refused this device's token".to_owned(),
+        rpc::DialError::Other(error) => error,
+    })?;
     // (Opening a terminal waits on its answer with short reads; passing
     // bytes, the socket doesn't block at all: see `bridge`.)
     let _ = socket.get_ref().set_read_timeout(Some(Duration::from_millis(15)));
@@ -674,8 +669,7 @@ pub fn bridge(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let token = rpc::read_token(&args.data);
-    let mut socket = match dial(args.port, token.as_deref()) {
+    let mut socket = match dial(&engine::servers::Target::resolve(args.port, &args.data)) {
         Ok(socket) => socket,
         Err(why) => {
             print!("\r\nZeron can't be reached right now ({why}).\r\n");

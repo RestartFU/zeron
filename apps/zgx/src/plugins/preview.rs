@@ -110,6 +110,9 @@ pub const BLOCKED: &[&str] = &[
     "cloud.set_session_reach",
     // Managed MCP servers and their OAuth/credential flows.
     "mcp.upsert",
+    "servers.add",
+    "servers.remove",
+    "servers.select",
     "mcp.set_enabled",
     "mcp.delete",
     "mcp.start_auth",
